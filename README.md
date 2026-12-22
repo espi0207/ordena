@@ -168,7 +168,8 @@ grabaciones de pantalla. Así no se mezclan con las fotos.
 
 **Archivos sin extensión.** Si un archivo llega sin extensión (o con una que no conoce),
 mira sus primeros bytes, que dicen qué es: `%PDF` es un PDF, `PK` un ZIP, `MZ` un programa
-de Windows... Se ordena según lo que es y la nota lo dice: "es un PDF aunque el nombre no
+de Windows... Si es un ZIP, se mira qué lleva: los documentos de Word, Excel y PowerPoint
+lo son por dentro. Se ordena según lo que es y la nota lo dice: "es un PDF aunque el nombre no
 lo diga". No se le cambia el nombre.
 
 **Sospechosos.** Los programas disfrazados de documento o de foto van a `Sospechosos`,
@@ -179,7 +180,8 @@ lo primero del resumen y en rojo, con una nota de por qué:
 - muchos espacios antes del `.exe`, para que no se vea;
 - el carácter invisible que da la vuelta al texto (`factura‮fdp.exe` se ve como
   `facturaexe.pdf`);
-- un `.pdf` o un `.jpg` que por dentro es un programa de Windows.
+- un `.pdf` o un `.jpg` que por dentro es un programa de Windows, de Linux o de macOS;
+- una página web o un disco disfrazados: `factura.pdf.html` (un login falso), `fotos.jpg.iso`.
 
 Es el truco de siempre de los adjuntos de phishing. ordena no los borra ni los abre:
 solo los aparta para que no se abran sin querer.
@@ -207,7 +209,9 @@ ordena no borra nada. De cada grupo de iguales, uno se ordena como cualquier otr
 el que no tiene pinta de copia (`foto (1).jpg`, `informe - copia.pdf`,
 `Copia de presupuesto.xlsx`...) o, si ninguno la tiene, el más antiguo. Para no leer la
 carpeta entera, primero se agrupan por tamaño y solo se calcula el SHA-256 de los que
-miden lo mismo.
+miden lo mismo. También se compara con lo que ya estaba ordenado: si vuelves a bajar una
+factura que ya está en `Documentos`, la nueva va a `Duplicados`. En tus propias carpetas no
+se mira.
 
 **Lo que no toca:**
 

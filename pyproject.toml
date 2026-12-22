@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ordena"
-version = "1.0.0"
+version = "1.1.0"
 description = "Ordena una carpeta desordenada (como Descargas): por tipo, fotos por fecha y duplicados aparte. Se puede deshacer."
 readme = "README.md"
 license = { text = "MIT" }

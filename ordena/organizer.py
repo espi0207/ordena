@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+import zipfile
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -88,11 +89,24 @@ MAGIC = [
     (b"{\\rtf", "rtf", "RTF"),
     (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "doc", "documento de Office antiguo"),
     (b"MZ", "exe", "programa de Windows"),
+    (b"\x7fELF", "appimage", "programa de Linux"),
+    (b"\xcf\xfa\xed\xfe", "pkg", "programa de macOS"),
+]
+PROGRAMS = {"exe", "appimage", "pkg"}  # de los de arriba, los que se ejecutan
+# Muchos formatos son un ZIP por dentro: se distinguen por lo que lleva.
+ZIP_CONTENTS = [
+    ("word/", "docx", "documento de Word"),
+    ("xl/", "xlsx", "libro de Excel"),
+    ("ppt/", "pptx", "PowerPoint"),
+    ("META-INF/container.xml", "epub", "libro EPUB"),
+    ("AndroidManifest.xml", "apk", "aplicación de Android"),
 ]
 RIFF_TYPES = {b"WEBP": ("webp", "WebP"), b"WAVE": ("wav", "WAV"), b"AVI ": ("avi", "AVI")}
 
-# Programas y scripts que se ejecutan con doble clic en Windows.
-EXECUTABLE = {"exe", "scr", "com", "pif", "bat", "cmd", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi",
+# Lo que se ejecuta con doble clic (en Windows casi todo; en Linux, los .desktop y los AppImage), o que
+# sirve para colar algo: una página web (.html) que imita un inicio de sesión o un disco (.iso) con el virus dentro.
+EXECUTABLE = {"html", "htm", "shtml", "iso", "img", "vhd", "vhdx", "url", "desktop", "appimage", "run", "one",
+              "exe", "scr", "com", "pif", "bat", "cmd", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi",
               "lnk", "ps1", "jar", "cpl", "reg"}  # fmt: skip
 # Lo que un programa disfrazado finge ser.
 LOOKS_HARMLESS = {
@@ -134,8 +148,22 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def find_duplicates(files: list[Path]) -> dict[Path, Path]:
+def already_sorted(root: Path) -> list[Path]:
+    """Lo que ya está en las carpetas que crea ordena, para reconocer algo que se descarga otra vez."""
+    ours = {*CATEGORIES, "Fotos", SCREENSHOTS, "Otros"}
+    found = []
+    for name in sorted(ours):
+        for folder, _, names in os.walk(root / name):  # no entra en los enlaces a otras carpetas
+            if not (root / name).is_symlink():
+                found += [p for n in names if not (p := Path(folder, n)).is_symlink() and p.is_file()]
+    return found
+
+
+def find_duplicates(files: list[Path], sorted_before: list[Path] | None = None) -> dict[Path, Path]:
     """Archivos con el mismo contenido: {copia: original}.
+
+    `sorted_before` son los que ya estaban ordenados: nunca salen como copia, pero un archivo
+    suelto igual que uno de ellos sí lo es.
 
     Primero se agrupan por tamaño (dos archivos de distinto tamaño no pueden ser iguales)
     y solo se calcula el SHA-256 de los que coinciden: así casi nunca hay que leer nada.
@@ -144,6 +172,14 @@ def find_duplicates(files: list[Path]) -> dict[Path, Path]:
     for f in files:
         size = f.stat().st_size
         if size:  # los archivos vacíos son todos "iguales", pero no son copias de nada
+            by_size[size].append(f)
+    loose = set(files)
+    for f in sorted_before or []:
+        try:
+            size = f.stat().st_size
+        except OSError:
+            continue
+        if size in by_size:  # solo los que podrían ser iguales a uno suelto
             by_size[size].append(f)
     copies = {}
     for same_size in by_size.values():
@@ -159,9 +195,9 @@ def find_duplicates(files: list[Path]) -> dict[Path, Path]:
             if len(group) < 2:
                 continue
             # Se queda el del nombre "limpio" (sin "(1)" ni "copia") y, si hay empate, el más antiguo.
-            original = min(group, key=lambda f: (bool(COPY_MARK.search(f.stem)), f.stat().st_mtime, f.name))
+            original = min(group, key=lambda f: (f in loose, bool(COPY_MARK.search(f.stem)), f.stat().st_mtime, f.name))
             for f in group:
-                if f != original:
+                if f != original and f in loose:
                     copies[f] = original
     return copies
 
@@ -186,6 +222,19 @@ def sniff(path: Path) -> tuple[str, str] | None:
     return None
 
 
+def inside_zip(path: Path) -> tuple[str, str] | None:
+    """Un .docx, un .xlsx o un .epub que ha llegado sin extensión parece un ZIP: qué es de verdad."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    except (OSError, zipfile.BadZipFile, ValueError, NotImplementedError):
+        return None
+    for start, ext, kind in ZIP_CONTENTS:
+        if any(n.startswith(start) for n in names):
+            return ext, kind
+    return None
+
+
 def suspicious(path: Path) -> str | None:
     """Por qué parece un programa disfrazado de documento o de foto, o None si no lo parece.
 
@@ -199,11 +248,11 @@ def suspicious(path: Path) -> str | None:
     ext = path.suffix.lower().lstrip(".")
     inner = Path(path.stem.rstrip()).suffix.lower().lstrip(".")
     if ext in EXECUTABLE and inner in LOOKS_HARMLESS:
-        return f"parece un .{inner}, pero es un .{ext}: un programa disfrazado. No lo abras"
+        return f"parece un .{inner}, pero es un .{ext}: un archivo disfrazado. No lo abras"
     if ext in LOOKS_HARMLESS:
         found = sniff(path)
-        if found and found[0] == "exe":
-            return f"dice ser un .{ext}, pero por dentro es un programa de Windows. No lo abras"
+        if found and found[0] in PROGRAMS:
+            return f"dice ser un .{ext}, pero por dentro es un {found[1]}. No lo abras"
     return None
 
 
@@ -212,7 +261,7 @@ def destination(path: Path, by_date: bool) -> tuple[str, str]:
     ext = path.suffix.lower().lstrip(".")
     folder, note = BY_EXTENSION.get(ext, "Otros"), ""
     if folder == "Otros" and (found := sniff(path)):
-        ext, kind = found
+        ext, kind = (found[0] == "zip" and inside_zip(path)) or found
         folder, note = BY_EXTENSION[ext], f"es un {kind} aunque el nombre no lo diga"
     if folder in ("Imágenes", "Vídeos") and SCREENSHOT_NAME.match(path.name):
         return SCREENSHOTS, note
@@ -255,13 +304,13 @@ def build_plan(root: Path, by_date: bool = True, duplicates: bool = True) -> Pla
         else:
             files.append(entry)
 
-    copies = find_duplicates(files) if duplicates else {}
+    copies = find_duplicates(files, already_sorted(root)) if duplicates else {}
     taken: set[str] = set()
     for f in files:
         if reason := suspicious(f):
             folder, note = SUSPICIOUS, reason
         elif f in copies:
-            folder, note = DUPLICATES, f"igual que {copies[f].name}"
+            folder, note = DUPLICATES, f"igual que {copies[f].relative_to(root).as_posix()}"
         else:
             folder, note = destination(f, by_date)
         target = free_name(PurePosixPath(folder) / f.name, taken, root)

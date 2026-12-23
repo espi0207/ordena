@@ -277,9 +277,16 @@ def free_name(target: PurePosixPath, taken: set[str], root: Path) -> PurePosixPa
     """Si ya existe (en el disco o en el plan), "nombre (2).ext", "nombre (3).ext"..."""
     candidate, n = target, 2
     while str(candidate).lower() in taken or (root / candidate).exists():
-        candidate = target.with_name(f"{target.stem} ({n}){target.suffix}")
+        candidate = target.with_name(_shorten(target.stem, f" ({n}){target.suffix}"))
         n += 1
     return candidate
+
+
+def _shorten(stem: str, ending: str) -> str:
+    """Un nombre no puede pasar de 255 bytes: si con el « (2)» no cabe, se recorta por el final."""
+    while stem and len(os.fsencode(stem + ending)) > 255:
+        stem = stem[:-1]
+    return stem + ending
 
 
 def hidden_by_attributes(info) -> bool:
@@ -350,8 +357,17 @@ def safe_move(src: Path, dst: Path) -> None:
     os.unlink(src)
 
 
+def _line(entry: dict) -> str:
+    line = json.dumps(entry, ensure_ascii=False) + "\n"
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:  # un nombre que no es UTF-8 (de un ZIP antiguo): con \\udcff se guarda y se lee igual
+        line = json.dumps(entry) + "\n"
+    return line
+
+
 def _log(journal, **entry) -> None:
-    journal.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    journal.write(_line(entry))
     journal.flush()
 
 
@@ -423,10 +439,10 @@ def read_journal(root: Path) -> list[dict]:
     if not path.exists():
         return []
     entries = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             entry = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue  # una línea a medias si se cortó justo al escribirla
         if not isinstance(entry, dict) or not isinstance(entry.get("run"), str):
             continue
@@ -503,7 +519,7 @@ def undo_last(root: Path) -> tuple[int, list[str]]:
         fd, tmp = tempfile.mkstemp(dir=root, prefix=JOURNAL + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in keep))
+                fh.write("".join(map(_line, keep)))
             os.replace(tmp, journal)
         except BaseException:
             os.unlink(tmp)

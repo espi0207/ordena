@@ -1,6 +1,5 @@
 """Nombres y historiales que no son los de siempre: pase lo que pase, lo que se mueve se tiene que poder deshacer."""
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,8 +13,11 @@ LONG = "a" * 251 + ".pdf"
 
 @pytest.fixture
 def strange_name(tmp_path):
-    """Un nombre que no es UTF-8, como los que deja un ZIP hecho en un Windows antiguo."""
-    name = os.fsdecode(b"foto\xff.jpg")
+    """Un nombre mal formado, como los que deja un ZIP hecho en un Windows antiguo.
+
+    En Linux es un byte que no es UTF-8 (así lo representa Python) y en Windows, medio carácter suelto.
+    """
+    name = "foto\udcff.jpg"
     try:
         (tmp_path / name).write_bytes(b"x")
     except OSError:
